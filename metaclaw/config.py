@@ -15,6 +15,9 @@ class MetaClawConfig:
     model_name: str = "Qwen/Qwen3-4B"
     lora_rank: int = 32
     renderer_name: str = "qwen3"  # Tinker renderer: "qwen3", "llama3", "role_colon"
+    tinker_base_url: str = ""  # optional override; empty uses SDK default/env TINKER_BASE_URL
+    tinker_timeout_s: float = 30.0
+    tinker_max_retries: int = 8
 
     # ------------------------------------------------------------------ #
     # Training                                                            #
@@ -167,6 +170,10 @@ class MetaClawConfig:
     evolver_api_base: str = ""           # leave empty to reuse llm_api_base
     evolver_api_key: str = ""            # leave empty to reuse llm_api_key
     evolver_model_id: str = ""
+    # Skill evolver source:
+    #   "external" — default OpenAI-compatible endpoint (rl.evolver_* or llm.* fallback)
+    #   "student"  — current RL student sampling client (post-update model)
+    evolver_source: str = "external"
     # AWS Bedrock region (used when prm_provider or evolver_provider = "bedrock")
     bedrock_region: str = "us-east-1"
     skill_evolution_history_path: str = "memory_data/skills/evolution_history.jsonl"

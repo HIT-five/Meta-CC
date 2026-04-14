@@ -37,15 +37,20 @@ _DEFAULTS: dict = {
         "enabled": False,
         "model": "",
         "tinker_api_key": "",
+        "tinker_base_url": "",
+        "tinker_timeout_s": 30.0,
+        "tinker_max_retries": 8,
         "prm_url": "https://api.openai.com/v1",
         "prm_model": "gpt-5.2",
         "prm_api_key": "",
         "lora_rank": 32,
         "batch_size": 4,
+        "max_steps": 1000,
         "resume_from_ckpt": "",
         "evolver_api_base": "",
         "evolver_api_key": "",
         "evolver_model": "",
+        "evolver_source": "external",
         "manual_train_trigger": False,
     },
     "memory": {
@@ -261,7 +266,11 @@ class ConfigStore:
             # RL training
             model_name=rl.get("model") or llm.get("model_id") or "Qwen/Qwen3-4B",
             lora_rank=int(rl.get("lora_rank", 32)),
+            tinker_base_url=str(rl.get("tinker_base_url", "") or ""),
+            tinker_timeout_s=float(rl.get("tinker_timeout_s", 30.0)),
+            tinker_max_retries=int(rl.get("tinker_max_retries", 8)),
             batch_size=int(rl.get("batch_size", 4)),
+            max_steps=int(rl.get("max_steps", 1000)),
             resume_from_ckpt=str(rl.get("resume_from_ckpt", "") or ""),
             manual_train_trigger=bool(rl.get("manual_train_trigger", False)),
             # PRM (only meaningful in rl mode)
@@ -273,6 +282,7 @@ class ConfigStore:
             evolver_api_base=evolver_api_base,
             evolver_api_key=evolver_api_key,
             evolver_model_id=evolver_model,
+            evolver_source=str(rl.get("evolver_source", "external") or "external"),
             # Memory
             memory_enabled=bool(memory.get("enabled", False)),
             memory_dir=memory_dir,
@@ -346,6 +356,8 @@ class ConfigStore:
                 f"rl.model:        {rl.get('model', '?')}",
                 f"rl.prm_url:      {rl.get('prm_url', '?')}",
                 f"rl.evolver_model:{rl.get('evolver_model', '?')}",
+                f"rl.evolver_src:  {rl.get('evolver_source', 'external')}",
+                f"rl.max_steps:    {rl.get('max_steps', 1000)}",
                 f"rl.resume_ckpt:  {rl.get('resume_from_ckpt', '')}",
             ]
         lines += [

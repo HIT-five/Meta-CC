@@ -2,10 +2,11 @@
 End-to-end example: conversation RL with Tinker + OpenClaw + Skills.
 
 Run:
-    python examples/metaclaw/run_conversation_rl.py
+    python examples/run_conversation_rl.py
 
 Prerequisites:
-  - Tinker API key set (TINKER_API_KEY env var)
+  - Tinker API key configured in ~/.metaclaw/config.yaml (rl.tinker_api_key / rl.api_key),
+    or set TINKER_API_KEY env var manually.
   - PRM inference service (if use_prm=True; set use_prm=False to skip)
   - For skill evolution: AZURE_OPENAI_API_KEY and AZURE_OPENAI_ENDPOINT set
 
@@ -25,11 +26,13 @@ import asyncio
 import logging
 import sys
 import os
+from pathlib import Path
 
 # Make sure SkillRL root is importable when running from repo root
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 
 from metaclaw.config import MetaClawConfig
+from metaclaw.config_store import ConfigStore
 from metaclaw.trainer import MetaClawTrainer
 
 logging.basicConfig(
@@ -39,56 +42,40 @@ logging.basicConfig(
 )
 
 
+def _load_runtime_config() -> MetaClawConfig:
+    """Load training/runtime config from ~/.metaclaw/config.yaml by default.
+
+    You can override config path with:
+      METACLAW_CONFIG=/abs/path/to/config.yaml
+    """
+    custom_path = os.environ.get("METACLAW_CONFIG", "").strip()
+    if custom_path:
+        store = ConfigStore(config_file=Path(custom_path).expanduser())
+    else:
+        store = ConfigStore()
+
+    cfg = store.to_metaclaw_config()
+    raw = store.load()
+    rl = raw.get("rl", {}) if isinstance(raw, dict) else {}
+
+    # Keep compatibility with examples/trainer.py that instantiate tinker directly.
+    tinker_key = (rl.get("api_key") or rl.get("tinker_api_key") or "").strip()
+    if tinker_key:
+        os.environ.setdefault("TINKER_API_KEY", tinker_key)
+
+    return cfg
+
+
 async def main():
-    config = MetaClawConfig(
-        # Model
-        model_name="moonshotai/Kimi-K2.5",
-        served_model_name="Kimi-K2.5",
-        lora_rank=32,
-        renderer_name="kimi",
+    config = _load_runtime_config()
 
-        # Training
-        learning_rate=1e-4,
-        batch_size=8,
-        max_steps=500,
-        loss_fn="importance_sampling",
-
-        # PRM reward — point at any OpenAI-compatible judge API
-        use_prm=True,
-        prm_url=os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1"),
-        prm_model=os.environ.get("PRM_MODEL", ""),
-        prm_api_key=os.environ.get("OPENAI_API_KEY", ""),
-        prm_m=3,
-
-        # Skills
-        use_skills=True,
-        skills_dir="memory_data/skills",
-        retrieval_mode="template",
-        skill_top_k=6,
-
-        # Skill evolution (requires Azure OpenAI env vars)
-        enable_skill_evolution=False,
-        skill_update_threshold=0.4,
-        max_new_skills=3,
-
-        # Proxy server
-        proxy_port=30000,
-        proxy_host="0.0.0.0",
-
-        # Programmatic task rollout (optional).
-        # Set to a directory containing <split>.jsonl task files, e.g.:
-        #   openclaw_env_data_dir="/path/to/tasks"
-        # where /path/to/tasks/train.jsonl has lines like:
-        #   {"task_id": "add_webhook_1", "instruction": "Register the webhook URL ..."}
-        #
-        # Leave empty ("") for passive proxy mode (like OpenClaw-RL):
-        #   run openclaw_model_qwen.sh to point OpenClaw at the proxy,
-        #   then use OpenClaw normally.
-        openclaw_env_data_dir="examples/metaclaw",  # set to task JSONL dir to enable
-        openclaw_env_split="train",
-        openclaw_env_concurrency=4,           # parallel task episodes
-        openclaw_env_max_steps=15,            # max turns per episode
-    )
+    # Optional fallback for this example:
+    # if examples/train.jsonl exists and no rollout dir is configured, enable it.
+    if not config.openclaw_env_data_dir:
+        train_jsonl = Path(__file__).resolve().parent / "train_part.jsonl"
+        if train_jsonl.exists():
+            config.openclaw_env_data_dir = str(train_jsonl.parent)
+            config.openclaw_env_split = "train_part"
 
     trainer = MetaClawTrainer(config)
     await trainer.run()

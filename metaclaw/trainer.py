@@ -36,6 +36,49 @@ _GREEN = "\033[32m"
 _RESET = "\033[0m"
 
 
+class _StudentSamplingEvolverClient:
+    """SkillEvolver adapter that queries the current RL student sampler."""
+
+    def __init__(self, sampling_client_getter, model_name: str, max_tokens: int = 1024):
+        self._sampling_client_getter = sampling_client_getter
+        self._max_tokens = max_tokens
+        from transformers import AutoTokenizer
+        self._tokenizer = AutoTokenizer.from_pretrained(
+            model_name, trust_remote_code=True
+        )
+
+    def chat_complete(self, prompt: str) -> str:
+        """Sync interface expected by SkillEvolver."""
+        sampling_client = self._sampling_client_getter()
+        if sampling_client is None:
+            raise RuntimeError("student sampling client is not ready")
+
+        import tinker
+
+        prompt_ids = self._tokenizer.encode(prompt, add_special_tokens=False)
+        chunk = tinker.EncodedTextChunk(tokens=list(prompt_ids), type="encoded_text")
+        model_input = tinker.ModelInput(chunks=[chunk])
+        sampling_params = tinker.SamplingParams(
+            temperature=0.2,
+            max_tokens=self._max_tokens,
+            top_k=50,
+            top_p=0.95,
+        )
+
+        async def _sample():
+            return await sampling_client.sample_async(
+                prompt=model_input,
+                num_samples=1,
+                sampling_params=sampling_params,
+                include_prompt_logprobs=False,
+                topk_prompt_logprobs=0,
+            )
+
+        response = asyncio.run(_sample())
+        seq = response.sequences[0]
+        return self._tokenizer.decode(seq.tokens, skip_special_tokens=True)
+
+
 class MetaClawTrainer:
     """
     End-to-end RL trainer using Tinker LoRA + OpenClaw-style data collection.
@@ -130,7 +173,20 @@ class MetaClawTrainer:
 
         # 1. Tinker service + LoRA training client
         logger.info("[Trainer] connecting to Tinker service …")
-        service_client = tinker.ServiceClient()
+        tinker_kwargs: dict[str, object] = {}
+        if self.config.tinker_base_url:
+            tinker_kwargs["base_url"] = self.config.tinker_base_url
+        if self.config.tinker_timeout_s > 0:
+            tinker_kwargs["timeout"] = self.config.tinker_timeout_s
+        if self.config.tinker_max_retries >= 0:
+            tinker_kwargs["max_retries"] = self.config.tinker_max_retries
+        logger.info(
+            "[Trainer] Tinker client opts: base_url=%s timeout=%.1fs max_retries=%d",
+            self.config.tinker_base_url or "<sdk-default>",
+            self.config.tinker_timeout_s,
+            self.config.tinker_max_retries,
+        )
+        service_client = tinker.ServiceClient(**tinker_kwargs)
         self.training_client = await service_client.create_lora_training_client_async(
             base_model=self.config.model_name,
             rank=self.config.lora_rank,
@@ -190,8 +246,25 @@ class MetaClawTrainer:
 
         # 5. SkillEvolver
         if self.config.enable_skill_evolution:
+            evolver_source = (self.config.evolver_source or "external").strip().lower()
+            if evolver_source not in {"student", "external"}:
+                logger.warning(
+                    "[Trainer] unknown evolver_source=%r, falling back to external",
+                    self.config.evolver_source,
+                )
+                evolver_source = "external"
             evolver_client = None
-            if self.config.evolver_provider == "bedrock":
+            if evolver_source == "student":
+                evolver_client = _StudentSamplingEvolverClient(
+                    sampling_client_getter=lambda: self.sampling_client,
+                    model_name=self.config.model_name,
+                    max_tokens=1024,
+                )
+                logger.info(
+                    "[Trainer] SkillEvolver source=student model=%s",
+                    self.config.model_name,
+                )
+            elif self.config.evolver_provider == "bedrock":
                 from .bedrock_client import BedrockChatClient
                 evolver_client = BedrockChatClient(
                     model_id=self.config.evolver_model_id,
@@ -203,18 +276,32 @@ class MetaClawTrainer:
                 # Set evolver env vars from config (fallback to llm.* if evolver.* not set)
                 evolver_base = self.config.evolver_api_base or self.config.llm_api_base
                 evolver_key = self.config.evolver_api_key or self.config.llm_api_key
+                evolver_model = self.config.evolver_model_id
                 if evolver_base:
                     os.environ.setdefault("OPENAI_BASE_URL", evolver_base)
                 if evolver_key:
                     os.environ.setdefault("OPENAI_API_KEY", evolver_key)
-                if self.config.evolver_model_id:
-                    os.environ.setdefault("SKILL_EVOLVER_MODEL", self.config.evolver_model_id)
+                if evolver_model:
+                    os.environ.setdefault("SKILL_EVOLVER_MODEL", evolver_model)
+                # Log the effective OpenAI-compatible routing for easier debugging.
+                effective_base = os.environ.get("OPENAI_BASE_URL", "")
+                effective_model = os.environ.get("SKILL_EVOLVER_MODEL", "")
+                logger.info(
+                    "[Trainer] SkillEvolver effective routing: model=%s base=%s key_set=%s",
+                    effective_model or "<unset>",
+                    effective_base or "<unset>",
+                    bool(os.environ.get("OPENAI_API_KEY", "")),
+                )
             self.skill_evolver = SkillEvolver(
                 max_new_skills=self.config.max_new_skills,
                 history_path=self.config.skill_evolution_history_path,
                 llm_client=evolver_client,
             )
-            logger.info("[Trainer] SkillEvolver ready: provider=%s", self.config.evolver_provider)
+            logger.info(
+                "[Trainer] SkillEvolver ready: provider=%s source=%s",
+                self.config.evolver_provider,
+                evolver_source,
+            )
 
         # 6. MemoryManager (optional)
         if self.config.memory_enabled:
